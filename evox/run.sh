@@ -217,10 +217,7 @@ fi
 
 # Sync the repositories using the Crave sync script
 print_step "resync the source and device tree"
-/opt/crave/resync.sh
-if [ $? -ne 0 ]; then
-    print_exit "Crave sync failed. Exiting."
-fi
+repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
 
 # Reset version.mk before applying changes for this iteration
 if [ -d "vendor/lineage" ]; then
