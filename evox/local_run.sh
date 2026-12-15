@@ -64,7 +64,7 @@ git clone https://github.com/XiaomiCreek/android.git -b lineage-23.2 --depth=1 .
 repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
 
 # Extract vendor tree
-./vendorextract.sh
+#./vendorextract.sh
 
 for VARIANT in "${VARIANTS[@]}"; do
     read -r FS_TYPE GAPPS_CHOICE <<< "$VARIANT"
