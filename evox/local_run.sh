@@ -111,8 +111,10 @@ for VARIANT in "${VARIANTS[@]}"; do
     if [ -f "$UPDATER_FILE" ]; then
         echo "==> Patching Updater URL for ${FS_TYPE}-${GAPPS_CHOICE}..."
         TARGET_URL="raw.githubusercontent.com/XiaomiCreek/OTA/${VERS}/builds/{device}-${FS_TYPE}-${GAPPS_CHOICE}.json"
-        sed -i "s|raw.githubusercontent.com/OTA/bka/builds/{device}.json/|${TARGET_URL}|g" "$UPDATER_FILE"
+        sed -i "s|raw.githubusercontent.com/Evolution-X/OTA/${VERS}/builds/{device}.json|${TARGET_URL}|g" "$UPDATER_FILE"
+        grep -n "XiaomiCreek/OTA" "$UPDATER_FILE"
     fi
+
     
     # Setup build env
     source build/envsetup.sh
