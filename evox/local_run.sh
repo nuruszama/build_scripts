@@ -58,7 +58,7 @@ rm -rf device/xiaomi/creek-kernel
 repo init -u https://github.com/Evolution-X/manifest -b ${VERS} --git-lfs --depth=1
 
 # Clone local manifest
-git clone https://github.com/XiaomiCreek/android.git -b lineage-23.2 --depth=1 .repo/local_manifests
+git clone https://github.com/XiaomiCreek/android.git -b ${VERS} --depth=1 .repo/local_manifests
 
 # Resync the repo source
 repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
