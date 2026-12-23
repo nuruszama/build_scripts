@@ -1,5 +1,9 @@
 #!/bin/bash
-set -e
+set -a
+source .env
+set +a
+BOT_TOKEN="${TG_TOKEN#bot}"
+
 BRANCH="17"
 VERS="cnb"
 RAW_URL="https://raw.githubusercontent.com/nuruszama/build_scripts/A${BRANCH}"
@@ -7,15 +11,14 @@ clear
 
 # Array of target variants: "FS_TYPE GAPPS_BUILD"
 VARIANTS=(
-    "erofs gapps"
     "erofs vanilla"
+    "erofs gapps"
 )
 
 # Export environment variables for the upload script
 export SF_USER="nuruszama"
 export SF_PROJECT="xiaomicreek"
 export ROM_NAME="EvolutionX"
-export ROM_VERSION="12.5"
 export ANDROID_VER="${BRANCH}"
 export RELEASE_TYPE="stable"
 export BUILD_TYPE="user"
@@ -29,6 +32,16 @@ export BANNER="${RAW_URL}/evox/EvolutionX_Banner.png"
 export SKIP_ABI_CHECKS=true
 export WITH_DEXPREOPT=true
 
+tg_send() {
+    local text="$1"
+    curl -sS --connect-timeout 15 --max-time 30 --retry 3 --retry-delay 3 --retry-all-errors \
+        -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+        -d "chat_id=${NOTIFY_CHAT}" \
+        --data-urlencode "text=${text}" \
+        -d "parse_mode=HTML" \
+        -d "disable_web_page_preview=true" > /dev/null || true
+}
+
 # Clean up qcom-caf hardware repo without deleting it
 if [ -d "hardware/qcom-caf/common" ]; then
     echo "==> Resetting hardware/qcom-caf/common..."
@@ -37,7 +50,7 @@ if [ -d "hardware/qcom-caf/common" ]; then
 fi
 
 # Ensure git cleanup always runs even if the build is interrupted or fails
-cleanup_updater() {
+cleanup_patches() {
     echo "==> Restoring original Updater strings.xml..."
     if [ -d "packages/apps/Updater" ]; then
         git -C packages/apps/Updater checkout app/src/main/res/values/strings.xml 2>/dev/null || true
@@ -46,13 +59,32 @@ cleanup_updater() {
         git -C vendor/lineage checkout config/version.mk 2>/dev/null || true
     fi
 }
-trap cleanup_updater EXIT
+
+on_error() {
+    local rc=$?
+    local tail_err=""
+    if [ -f "${WORK_DIR}/build.log" ]; then
+        tail_err=$(tail -n 30 "${WORK_DIR}/build.log" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+    fi
+    tg_send "❌ <b>${ROM_NAME} (${VERS}) build failed</b> (exit ${rc}) on <code>${DEVICE}</code> (${BUILD_TYPE}).
+<pre>${tail_err}</pre>"
+    cleanup_patches
+}
+trap on_error ERR
+
+tg_send "🚀 <b>${ROM_NAME} (${VERS}) started</b>
+• Device: <code>${DEVICE}</code> | Type: <code>${BUILD_TYPE}</code>
+• Variants: <code>erofs-vanilla</code> &amp; <code>erofs-gapps</code>
+• Step 1/4: Wiping DT &amp; initializing EvolutionX..."
 
 # Remove local manifest and device/vendor trees to allow fresh local_manifest sync
 rm -rf .repo/local_manifests
 rm -rf vendor/xiaomi/creek
 rm -rf device/xiaomi/creek
 rm -rf device/xiaomi/creek-kernel
+
+tg_send "🔄 <b>${ROM_NAME} (${VERS})</b>
+• Step 2/4: Running <code>repo sync</code>..."
 
 # Re-initialize the source
 repo init -u https://github.com/Evolution-X/manifest -b ${VERS} --git-lfs --depth=1
@@ -63,8 +95,8 @@ git clone https://github.com/XiaomiCreek/android.git -b ${VERS} --depth=1 .repo/
 # Resync the repo source
 repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
 
-# Extract vendor tree
-#./vendorextract.sh
+tg_send "✅ <b>${ROM_NAME} (${VERS})</b> sync complete!
+• Step 3/4: Building <code>erofs-vanilla</code> then <code>erofs-gapps</code> (<code>${BUILD_TYPE}</code>)..."
 
 for VARIANT in "${VARIANTS[@]}"; do
     read -r FS_TYPE GAPPS_CHOICE <<< "$VARIANT"
@@ -115,7 +147,6 @@ for VARIANT in "${VARIANTS[@]}"; do
         grep -n "XiaomiCreek/OTA" "$UPDATER_FILE"
     fi
 
-    
     # Setup build env
     source build/envsetup.sh
 
@@ -127,6 +158,9 @@ for VARIANT in "${VARIANTS[@]}"; do
     export BUILD_CONFIG="${FS_TYPE}-${GAPPS_CHOICE}"
     export TARGET_UNOFFICIAL_BUILD_ID=${BUILD_CONFIG}
 
+    tg_send "🛠️ <b>${ROM_NAME} (${FS_TYPE}-${GAPPS_CHOICE}, ${DEVICE})</b>
+• Building <code>breakfast ${DEVICE} ${BUILD_TYPE} &amp;&amp; m evolution</code>..."
+
     # Prepare device menu
     breakfast ${DEVICE} ${BUILD_TYPE}
 
@@ -134,7 +168,7 @@ for VARIANT in "${VARIANTS[@]}"; do
     make installclean
 
     # Start building
-    m evolution
+    m evolution 2>&1 | tee build.log
 
     # Custom SSH key location (if using a different key or path)
     export SSH_KEY="$HOME/.ssh/id_ed25519"
