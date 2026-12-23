@@ -1,13 +1,58 @@
 #!/bin/bash
+set -o pipefail
+
+# Always resolve paths relative to the script's directory
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "${SCRIPT_DIR}"
+WORK_DIR="${SCRIPT_DIR}"
+
+# Safely load .env (strip Windows \r if present)
+if [ -f "${SCRIPT_DIR}/.env" ]; then
+    ENV_FILE="${SCRIPT_DIR}/.env"
+elif [ -f ".env" ]; then
+    ENV_FILE=".env"
+else
+    echo "ERROR: .env file not found!" >&2
+    exit 1
+fi
+
 set -a
-source .env
+# shellcheck disable=SC1090
+source <(sed 's/\r$//' "$ENV_FILE")
 set +a
-BOT_TOKEN="${TG_TOKEN#bot}"
+
+# Support common variable names and strip optional "bot" prefix
+BOT_TOKEN="${TG_TOKEN:-${BOT_TOKEN:-}}"
+BOT_TOKEN="${BOT_TOKEN#bot}"
+NOTIFY_CHAT="${NOTIFY_CHAT:-${CHAT_ID:-${TG_CHAT_ID:-${TG_CHAT:-${TG_GROUP:-}}}}}"
+export TG_PERSONAL="${TG_PERSONAL:-${TG_CHAT:-${NOTIFY_CHAT}}}"
+export CHAT_ID="${CHAT_ID:-${TG_GROUP:-${NOTIFY_CHAT}}}"
+
+# Fail fast if credentials are missing
+if [ -z "$BOT_TOKEN" ] || [ -z "$NOTIFY_CHAT" ]; then
+    echo "ERROR: Missing TG_TOKEN or NOTIFY_CHAT in ${ENV_FILE}" >&2
+    exit 1
+fi
+
+tg_send() {
+    local text="$1"
+    local resp
+    resp=$(curl -sS --connect-timeout 15 --max-time 30 --retry 3 --retry-delay 3 --retry-all-errors \
+        -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+        -d "chat_id=${NOTIFY_CHAT}" \
+        --data-urlencode "text=${text}" \
+        -d "parse_mode=HTML" \
+        -d "disable_web_page_preview=true")
+
+    if ! echo "$resp" | grep -q '"ok":true'; then
+        echo "WARNING: Telegram send failed: ${resp}" >&2
+    fi
+}
 
 BRANCH="17"
 VERS="cnb"
 RAW_URL="https://raw.githubusercontent.com/nuruszama/build_scripts/A${BRANCH}"
-clear
+clear 2>/dev/null || true
 
 # Array of target variants: "FS_TYPE GAPPS_BUILD"
 VARIANTS=(
@@ -31,16 +76,6 @@ export BANNER="${RAW_URL}/evox/EvolutionX_Banner.png"
 # Build Optimizations & Checks
 export SKIP_ABI_CHECKS=true
 export WITH_DEXPREOPT=true
-
-tg_send() {
-    local text="$1"
-    curl -sS --connect-timeout 15 --max-time 30 --retry 3 --retry-delay 3 --retry-all-errors \
-        -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-        -d "chat_id=${NOTIFY_CHAT}" \
-        --data-urlencode "text=${text}" \
-        -d "parse_mode=HTML" \
-        -d "disable_web_page_preview=true" > /dev/null || true
-}
 
 # Clean up qcom-caf hardware repo without deleting it
 if [ -d "hardware/qcom-caf/common" ]; then
@@ -179,15 +214,28 @@ for VARIANT in "${VARIANTS[@]}"; do
     ZIP_FILE=$(ls "$ROM_DIR" | grep "${ROM_NAME}-.*.zip$" | tail -n 1)
     export BUILD_DATE=$(echo "$ZIP_FILE" | grep -oP '\b20\d{6}\b')
     if [ -n "${ZIP_FILE}" ]; then
-        curl -sfLo ota_json.sh -z ota_json.sh ${RAW_URL}/tools/telegram/send_doc.sh
-        chmod +x ota_json.sh ; ./ota_json.sh "${ROM_DIR}${DEVICE}.json"
-        curl -sfLo upload.sh -z upload.sh ${RAW_URL}/tools/sf-upload.sh
-        chmod +x upload.sh ; ./upload.sh "${ROM_DIR}${ZIP_FILE}"
+        export ROM_VERSION="${ROM_VERSION:-${VERS}}"
+        curl -sfLo ota_json.sh "${RAW_URL}/tools/telegram/send_doc.sh"
+        chmod +x ota_json.sh
+        if [ -f "${ROM_DIR}${DEVICE}.json" ]; then
+            ./ota_json.sh "${ROM_DIR}${DEVICE}.json"
+        fi
+        curl -sfLo upload.sh "${RAW_URL}/tools/sf-upload.sh"
+        chmod +x upload.sh
+        ./upload.sh "${ROM_DIR}${ZIP_FILE}"
+        if [ -f "${ROM_DIR}recovery.img" ]; then
+            ./upload.sh "${ROM_DIR}recovery.img"
+        fi
         echo "upload done!"
         export ROM_URL="https://sourceforge.net/projects/${SF_PROJECT}/files/${ANDROID_VER}/${ROM_NAME}/${ZIP_FILE}/download"
         export REC_URL="https://sourceforge.net/projects/${SF_PROJECT}/files/${ANDROID_VER}/${ROM_NAME}/recovery.img/download"
-        curl -sfLo post_release.sh -z post_release.sh ${RAW_URL}/tools/telegram/post_release.sh
-        chmod +x post_release.sh ; ./post_release.sh
+        curl -sfLo post_release.sh "${RAW_URL}/tools/telegram/post_release.sh"
+        chmod +x post_release.sh
+        if [ -f "changelog.txt" ]; then
+            ./post_release.sh
+        else
+            ./post_release.sh "EvolutionX ${ANDROID_VER} (${VERS}) ${BUILD_CONFIG} build for ${DEVICE}."
+        fi
         echo "release updated to telegram"
     else
         echo "no zip found at out/ dir..."
@@ -195,5 +243,5 @@ for VARIANT in "${VARIANTS[@]}"; do
     fi
 done
 
-clear
+clear 2>/dev/null || true
 echo "All variants built and uploaded successfully!"
