@@ -54,11 +54,15 @@ VERS="cnb"
 RAW_URL="https://raw.githubusercontent.com/nuruszama/build_scripts/A${BRANCH}"
 clear 2>/dev/null || true
 
-# Array of target variants: "FS_TYPE GAPPS_BUILD"
-VARIANTS=(
-    "erofs vanilla"
-    "erofs gapps"
-)
+# Array of target variants: "FS_TYPE GAPPS_BUILD" (override with BUILD_VARIANTS="erofs gapps")
+if [ -n "${BUILD_VARIANTS:-}" ]; then
+    readarray -t VARIANTS <<< "${BUILD_VARIANTS}"
+else
+    VARIANTS=(
+        "erofs vanilla"
+        "erofs gapps"
+    )
+fi
 
 # Export environment variables for the upload script
 export SF_USER="nuruszama"
@@ -112,26 +116,37 @@ tg_send "🚀 <b>${ROM_NAME} (${VERS}) started</b>
 • Variants: <code>erofs-vanilla</code> &amp; <code>erofs-gapps</code>
 • Step 1/4: Wiping DT &amp; initializing EvolutionX..."
 
-# Remove local manifest and device/vendor trees to allow fresh local_manifest sync
-rm -rf .repo/local_manifests
-rm -rf vendor/xiaomi/creek
-rm -rf device/xiaomi/creek
-rm -rf device/xiaomi/creek-kernel
+if [ "${SKIP_SYNC:-0}" != "1" ]; then
+    # Remove local manifest and device/vendor trees to allow fresh local_manifest sync
+    rm -rf .repo/local_manifests
+    rm -rf vendor/xiaomi/creek
+    rm -rf device/xiaomi/creek
+    rm -rf device/xiaomi/creek-kernel
 
-tg_send "🔄 <b>${ROM_NAME} (${VERS})</b>
+    tg_send "🔄 <b>${ROM_NAME} (${VERS})</b>
 • Step 2/4: Running <code>repo sync</code>..."
 
-# Re-initialize the source
-repo init -u https://github.com/Evolution-X/manifest -b ${VERS} --git-lfs --depth=1
+    # Re-initialize the source
+    repo init -u https://github.com/Evolution-X/manifest -b ${VERS} --git-lfs --depth=1
 
-# Clone local manifest
-git clone https://github.com/XiaomiCreek/android.git -b ${VERS} --depth=1 .repo/local_manifests
+    # Clone local manifest
+    git clone https://github.com/XiaomiCreek/android.git -b ${VERS} --depth=1 .repo/local_manifests
 
-# Resync the repo source
-repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+    # Resync the repo source
+    repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
 
-tg_send "✅ <b>${ROM_NAME} (${VERS})</b> sync complete!
+    # Ensure critical local_manifest projects checked out cleanly
+    if [ ! -d "packages/apps/DolbyAtmos" ]; then
+        repo sync -c -j1 --force-sync --no-clone-bundle --no-tags packages/apps/DolbyAtmos
+    fi
+
+    tg_send "✅ <b>${ROM_NAME} (${VERS})</b> sync complete!
 • Step 3/4: Building <code>erofs-vanilla</code> then <code>erofs-gapps</code> (<code>${BUILD_TYPE}</code>)..."
+else
+    echo "==> SKIP_SYNC=1: Skipping repo init/sync and reusing existing source tree..."
+    tg_send "🔄 <b>${ROM_NAME} (${VERS})</b>
+• Resuming build with <code>SKIP_SYNC=1</code> (<code>erofs-vanilla</code> then <code>erofs-gapps</code>, <code>${BUILD_TYPE}</code>)..."
+fi
 
 for VARIANT in "${VARIANTS[@]}"; do
     read -r FS_TYPE GAPPS_CHOICE <<< "$VARIANT"
@@ -220,23 +235,41 @@ for VARIANT in "${VARIANTS[@]}"; do
         if [ -f "${ROM_DIR}${DEVICE}.json" ]; then
             ./ota_json.sh "${ROM_DIR}${DEVICE}.json"
         fi
-        curl -sfLo upload.sh "${RAW_URL}/tools/sf-upload.sh"
-        chmod +x upload.sh
-        ./upload.sh "${ROM_DIR}${ZIP_FILE}"
-        if [ -f "${ROM_DIR}recovery.img" ]; then
-            ./upload.sh "${ROM_DIR}recovery.img"
-        fi
-        echo "upload done!"
-        export ROM_URL="https://sourceforge.net/projects/${SF_PROJECT}/files/${ANDROID_VER}/${ROM_NAME}/${ZIP_FILE}/download"
-        export REC_URL="https://sourceforge.net/projects/${SF_PROJECT}/files/${ANDROID_VER}/${ROM_NAME}/recovery.img/download"
-        curl -sfLo post_release.sh "${RAW_URL}/tools/telegram/post_release.sh"
-        chmod +x post_release.sh
-        if [ -f "changelog.txt" ]; then
-            ./post_release.sh
+        if [ -f "${SSH_KEY}" ]; then
+            curl -sfLo upload.sh "${RAW_URL}/tools/sf-upload.sh"
+            chmod +x upload.sh
+            ./upload.sh "${ROM_DIR}${ZIP_FILE}"
+            if [ -f "${ROM_DIR}recovery.img" ]; then
+                ./upload.sh "${ROM_DIR}recovery.img"
+            fi
+            echo "upload done!"
+            export ROM_URL="https://sourceforge.net/projects/${SF_PROJECT}/files/${ANDROID_VER}/${ROM_NAME}/${ZIP_FILE}/download"
+            export REC_URL="https://sourceforge.net/projects/${SF_PROJECT}/files/${ANDROID_VER}/${ROM_NAME}/recovery.img/download"
+            curl -sfLo post_release.sh "${RAW_URL}/tools/telegram/post_release.sh"
+            chmod +x post_release.sh
+            if [ -f "changelog.txt" ]; then
+                ./post_release.sh
+            else
+                ./post_release.sh "EvolutionX ${ANDROID_VER} (${VERS}) ${BUILD_CONFIG} build for ${DEVICE}."
+            fi
+            echo "release updated to telegram"
+        elif [ -n "${PIXELDRAIN:-}" ]; then
+            echo "SSH_KEY (${SSH_KEY}) not found; uploading to PixelDrain..."
+            PD_RESP=$(curl -sS -u ":${PIXELDRAIN}" -T "${ROM_DIR}${ZIP_FILE}" "https://pixeldrain.com/api/file/")
+            PD_ID=$(python3 -c "import sys,json; print(json.load(sys.stdin).get('id',''))" <<< "$PD_RESP" 2>/dev/null || true)
+            if [ -n "$PD_ID" ]; then
+                export ROM_URL="https://pixeldrain.com/u/${PD_ID}"
+                tg_send "✅ <b>${ROM_NAME} (${FS_TYPE}-${GAPPS_CHOICE}, ${DEVICE})</b> uploaded to PixelDrain:
+• <a href=\"${ROM_URL}\">${ZIP_FILE}</a>"
+                echo "PixelDrain upload done: ${ROM_URL}"
+            else
+                echo "ERROR: PixelDrain upload failed: ${PD_RESP}" >&2
+                exit 1
+            fi
         else
-            ./post_release.sh "EvolutionX ${ANDROID_VER} (${VERS}) ${BUILD_CONFIG} build for ${DEVICE}."
+            echo "ERROR: Neither SSH_KEY (${SSH_KEY}) nor PIXELDRAIN is configured!" >&2
+            exit 1
         fi
-        echo "release updated to telegram"
     else
         echo "no zip found at out/ dir..."
         exit 1
